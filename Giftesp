@@ -1,0 +1,64 @@
+local ITEM_NAME = "gift"
+local DISPLAY_TEXT = "Gift"
+
+local function getAdornee(obj)
+	if obj:IsA("Tool") then
+		return obj:FindFirstChild("Handle") or obj
+	elseif obj:IsA("Model") or obj:IsA("BasePart") then
+		return obj
+	end
+	return nil
+end
+
+local function applyESP(obj)
+	local adornee = getAdornee(obj)
+	if not adornee then return end
+	if obj:FindFirstChild("GiftESP_Highlight") then return end
+
+	-- 1. Constant Highlight
+	local highlight = Instance.new("Highlight")
+	highlight.Name = "GiftESP_Highlight"
+	highlight.Adornee = adornee
+	highlight.FillColor = Color3.fromRGB(255, 221, 51)
+	highlight.FillTransparency = 0.5
+	highlight.OutlineColor = Color3.fromRGB(255, 255, 255)
+	highlight.OutlineTransparency = 0
+	highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+	highlight.Parent = obj
+
+	-- 2. Floating BillboardGui
+	local billboard = Instance.new("BillboardGui")
+	billboard.Name = "GiftESP_Label"
+	billboard.Adornee = adornee
+	billboard.Size = UDim2.new(0, 120, 0, 30)
+	billboard.StudsOffset = Vector3.new(0, 3, 0)
+	billboard.AlwaysOnTop = true
+	billboard.Parent = obj
+
+	-- 3. Smaller, semi-opaque Comic Sans (Cartoon) TextLabel
+	local textLabel = Instance.new("TextLabel")
+	textLabel.Size = UDim2.new(1, 0, 1, 0)
+	textLabel.BackgroundTransparency = 1
+	textLabel.Text = DISPLAY_TEXT
+	textLabel.Font = Enum.Font.Cartoon
+	textLabel.TextScaled = false
+	textLabel.TextSize = 14 -- Smaller fixed font size (try 12–18)
+	textLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+	textLabel.TextTransparency = 0.35 -- 0 = fully solid, 1 = invisible
+	textLabel.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
+	textLabel.TextStrokeTransparency = 0.5 -- Matches the softer text opacity
+	textLabel.Parent = billboard
+end
+
+for _, desc in ipairs(workspace:GetDescendants()) do
+	if string.lower(desc.Name) == string.lower(ITEM_NAME) then
+		applyESP(desc)
+	end
+end
+
+workspace.DescendantAdded:Connect(function(desc)
+	if string.lower(desc.Name) == string.lower(ITEM_NAME) then
+		task.wait()
+		applyESP(desc)
+	end
+end)
