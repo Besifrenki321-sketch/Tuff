@@ -1,0 +1,393 @@
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local UserInputService = game:GetService("UserInputService")
+
+local player = Players.LocalPlayer
+local playerGui = player and (player:FindFirstChildOfClass("PlayerGui") or player:WaitForChild("PlayerGui", 5))
+if not playerGui then
+	warn("[AutoQTE] Missing PlayerGui")
+	return
+end
+
+-- Supersede old loops and remove prior AutoQTE UIs
+local env = getgenv and getgenv() or _G
+env.__AutoQTEGen = (env.__AutoQTEGen or 0) + 1
+local gen = env.__AutoQTEGen
+
+for _, obj in ipairs(playerGui:GetChildren()) do
+	if obj:IsA("ScreenGui") and obj.Name:match("^AutoQTE_UI") then
+		obj:Destroy()
+	end
+end
+
+local REMOTE_NAME = player.Name .. "NosHookQTE"
+local interval = 0.35
+local MIN_INTERVAL = 0.10
+local MAX_INTERVAL = 2.00
+
+local enabled = false
+local minimized = false
+local uiVisible = true
+local fireCount = 0
+local lastStatus = "Idle"
+local remoteEvent = nil
+
+local function getRemote()
+	if remoteEvent and remoteEvent.Parent then
+		return remoteEvent
+	end
+	local modules = ReplicatedStorage:FindFirstChild("Modules")
+	local net1 = modules and modules:FindFirstChild("Network")
+	local net2 = net1 and net1:FindFirstChild("Network")
+	remoteEvent = net2 and net2:FindFirstChild("RemoteEvent")
+	return remoteEvent
+end
+
+task.spawn(function()
+	local ok, found = pcall(function()
+		return ReplicatedStorage:WaitForChild("Modules", 6)
+			:WaitForChild("Network", 6)
+			:WaitForChild("Network", 6)
+			:WaitForChild("RemoteEvent", 6)
+	end)
+	if ok and env.__AutoQTEGen == gen and found then
+		remoteEvent = found
+	end
+end)
+
+local function getViewport()
+	local cam = workspace.CurrentCamera
+	if cam then
+		return cam.ViewportSize
+	end
+	return Vector2.new(1280, 720)
+end
+
+local function clampPosition(pos, size)
+	local vp = getViewport()
+	local maxX = math.max(8, vp.X - size.X - 8)
+	local maxY = math.max(8, vp.Y - size.Y - 8)
+	return UDim2.fromOffset(
+		math.clamp(pos.X.Offset, 8, maxX),
+		math.clamp(pos.Y.Offset, 8, maxY)
+	)
+end
+
+-- Mobile-friendly ScreenGui
+local sg = Instance.new("ScreenGui")
+sg.Name = "AutoQTE_UI_Mobile"
+sg.ResetOnSpawn = false
+sg.IgnoreGuiInset = true
+sg.DisplayOrder = 999999
+sg.Parent = playerGui
+
+local PANEL_W = 280
+local PANEL_H = 194
+local HEADER_H = 40
+local PILL_SIZE = Vector2.new(78, 40)
+
+local panel = Instance.new("Frame")
+panel.Name = "Panel"
+panel.Size = UDim2.fromOffset(PANEL_W, PANEL_H)
+panel.Position = UDim2.fromOffset(16, 120)
+panel.BackgroundColor3 = Color3.fromRGB(18, 21, 28)
+panel.BorderSizePixel = 0
+panel.Active = true
+panel.Parent = sg
+
+pcall(function()
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, 10)
+	corner.Parent = panel
+end)
+
+local header = Instance.new("Frame")
+header.Size = UDim2.new(1, 0, 0, HEADER_H)
+header.BackgroundColor3 = Color3.fromRGB(27, 32, 42)
+header.BorderSizePixel = 0
+header.Active = true
+header.Parent = panel
+
+pcall(function()
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, 10)
+	corner.Parent = header
+end)
+
+local dragBar = Instance.new("TextButton")
+dragBar.Size = UDim2.new(1, -88, 1, 0)
+dragBar.Position = UDim2.fromOffset(12, 0)
+dragBar.BackgroundTransparency = 1
+dragBar.AutoButtonColor = false
+dragBar.Text = "AUTO QTE"
+dragBar.TextColor3 = Color3.fromRGB(232, 238, 248)
+dragBar.Font = Enum.Font.SourceSansBold
+dragBar.TextSize = 16
+dragBar.TextXAlignment = Enum.TextXAlignment.Left
+dragBar.Parent = header
+
+local hideBtn = Instance.new("TextButton")
+hideBtn.Size = UDim2.fromOffset(36, 32)
+hideBtn.Position = UDim2.new(1, -80, 0, 4)
+hideBtn.BackgroundColor3 = Color3.fromRGB(44, 52, 68)
+hideBtn.BorderSizePixel = 0
+hideBtn.Text = "Hide"
+hideBtn.TextColor3 = Color3.new(1, 1, 1)
+hideBtn.Font = Enum.Font.SourceSansBold
+hideBtn.TextSize = 13
+hideBtn.Parent = header
+
+local minBtn = Instance.new("TextButton")
+minBtn.Size = UDim2.fromOffset(34, 32)
+minBtn.Position = UDim2.new(1, -40, 0, 4)
+minBtn.BackgroundColor3 = Color3.fromRGB(44, 52, 68)
+minBtn.BorderSizePixel = 0
+minBtn.Text = "-"
+minBtn.TextColor3 = Color3.new(1, 1, 1)
+minBtn.Font = Enum.Font.SourceSansBold
+minBtn.TextSize = 20
+minBtn.Parent = header
+
+-- Floating draggable touch pill shown when the main panel is hidden
+local showPill = Instance.new("TextButton")
+showPill.Name = "ShowPill"
+showPill.Size = UDim2.fromOffset(PILL_SIZE.X, PILL_SIZE.Y)
+showPill.Position = UDim2.fromOffset(16, 120)
+showPill.BackgroundColor3 = Color3.fromRGB(27, 32, 42)
+showPill.BorderSizePixel = 0
+showPill.AutoButtonColor = false
+showPill.Active = true
+showPill.Text = "QTE"
+showPill.TextColor3 = Color3.fromRGB(232, 238, 248)
+showPill.Font = Enum.Font.SourceSansBold
+showPill.TextSize = 16
+showPill.Visible = false
+showPill.Parent = sg
+
+pcall(function()
+	local corner = Instance.new("UICorner")
+	corner.CornerRadius = UDim.new(0, 10)
+	corner.Parent = showPill
+end)
+
+local body = Instance.new("Frame")
+body.Size = UDim2.new(1, -16, 1, -(HEADER_H + 10))
+body.Position = UDim2.fromOffset(8, HEADER_H + 4)
+body.BackgroundTransparency = 1
+body.Parent = panel
+
+local toggleBtn = Instance.new("TextButton")
+toggleBtn.Size = UDim2.new(0.62, -4, 0, 44)
+toggleBtn.BackgroundColor3 = Color3.fromRGB(156, 48, 58)
+toggleBtn.BorderSizePixel = 0
+toggleBtn.Text = "OFF"
+toggleBtn.TextColor3 = Color3.new(1, 1, 1)
+toggleBtn.Font = Enum.Font.SourceSansBold
+toggleBtn.TextSize = 18
+toggleBtn.Parent = body
+
+local onceBtn = Instance.new("TextButton")
+onceBtn.Size = UDim2.new(0.38, -4, 0, 44)
+onceBtn.Position = UDim2.new(0.62, 4, 0, 0)
+onceBtn.BackgroundColor3 = Color3.fromRGB(48, 72, 112)
+onceBtn.BorderSizePixel = 0
+onceBtn.Text = "Once"
+onceBtn.TextColor3 = Color3.new(1, 1, 1)
+onceBtn.Font = Enum.Font.SourceSansBold
+onceBtn.TextSize = 17
+onceBtn.Parent = body
+
+local rateRow = Instance.new("Frame")
+rateRow.Size = UDim2.new(1, 0, 0, 38)
+rateRow.Position = UDim2.fromOffset(0, 52)
+rateRow.BackgroundColor3 = Color3.fromRGB(26, 30, 39)
+rateRow.BorderSizePixel = 0
+rateRow.Parent = body
+
+local slowerBtn = Instance.new("TextButton")
+slowerBtn.Size = UDim2.new(0, 46, 1, 0)
+slowerBtn.BackgroundColor3 = Color3.fromRGB(42, 49, 63)
+slowerBtn.BorderSizePixel = 0
+slowerBtn.Text = "-"
+slowerBtn.TextColor3 = Color3.new(1, 1, 1)
+slowerBtn.Font = Enum.Font.SourceSansBold
+slowerBtn.TextSize = 22
+slowerBtn.Parent = rateRow
+
+local rateLbl = Instance.new("TextLabel")
+rateLbl.Size = UDim2.new(1, -92, 1, 0)
+rateLbl.Position = UDim2.fromOffset(46, 0)
+rateLbl.BackgroundTransparency = 1
+rateLbl.TextColor3 = Color3.fromRGB(205, 215, 230)
+rateLbl.Font = Enum.Font.SourceSansBold
+rateLbl.TextSize = 15
+rateLbl.Parent = rateRow
+
+local fasterBtn = Instance.new("TextButton")
+fasterBtn.Size = UDim2.new(0, 46, 1, 0)
+fasterBtn.Position = UDim2.new(1, -46, 0, 0)
+fasterBtn.BackgroundColor3 = Color3.fromRGB(42, 49, 63)
+fasterBtn.BorderSizePixel = 0
+fasterBtn.Text = "+"
+fasterBtn.TextColor3 = Color3.new(1, 1, 1)
+fasterBtn.Font = Enum.Font.SourceSansBold
+fasterBtn.TextSize = 22
+fasterBtn.Parent = rateRow
+
+local statusLbl = Instance.new("TextLabel")
+statusLbl.Size = UDim2.new(1, 0, 0, 48)
+statusLbl.Position = UDim2.fromOffset(0, 96)
+statusLbl.BackgroundTransparency = 1
+statusLbl.TextColor3 = Color3.fromRGB(178, 190, 208)
+statusLbl.Font = Enum.Font.SourceSans
+statusLbl.TextSize = 14
+statusLbl.TextWrapped = true
+statusLbl.TextXAlignment = Enum.TextXAlignment.Left
+statusLbl.TextYAlignment = Enum.TextYAlignment.Top
+statusLbl.Parent = body
+
+local function refreshUI()
+	rateLbl.Text = string.format("Delay: %.2fs", interval)
+	toggleBtn.Text = enabled and "ON" or "OFF"
+	toggleBtn.BackgroundColor3 = enabled and Color3.fromRGB(36, 148, 88) or Color3.fromRGB(156, 48, 58)
+	showPill.BackgroundColor3 = enabled and Color3.fromRGB(36, 148, 88) or Color3.fromRGB(27, 32, 42)
+	statusLbl.Text = string.format("Sent: %d | %s\nRemote: %s", fireCount, lastStatus, REMOTE_NAME)
+end
+
+local function setUiVisible(state)
+	uiVisible = state
+	panel.Visible = uiVisible
+	showPill.Visible = not uiVisible
+	if uiVisible then
+		local curSize = panel.AbsoluteSize.X > 0 and panel.AbsoluteSize or Vector2.new(PANEL_W, minimized and HEADER_H or PANEL_H)
+		panel.Position = clampPosition(showPill.Position, curSize)
+	else
+		showPill.Position = clampPosition(panel.Position, PILL_SIZE)
+	end
+end
+
+local function setEnabled(state)
+	enabled = state
+	lastStatus = enabled and "Armed" or "Paused"
+	refreshUI()
+end
+
+local function fireQTE(tag)
+	local remote = getRemote()
+	if not remote then
+		lastStatus = "Remote missing"
+		refreshUI()
+		return
+	end
+
+	local ok, err = pcall(function()
+		remote:FireServer(REMOTE_NAME, { true })
+	end)
+
+	if ok then
+		fireCount += 1
+		lastStatus = tag .. " OK"
+	else
+		lastStatus = "Err: " .. tostring(err)
+	end
+	refreshUI()
+end
+
+local function makeDraggable(handle, target, getSize, onTap)
+	local dragging = false
+	local moved = false
+	local activeInput, dragStart, startPos
+
+	handle.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			moved = false
+			activeInput = input
+			dragStart = input.Position
+			startPos = target.Position
+
+			input.Changed:Connect(function()
+				if input.UserInputState == Enum.UserInputState.End and input == activeInput then
+					local wasTap = not moved
+					dragging = false
+					activeInput = nil
+					if wasTap and onTap then
+						onTap()
+					end
+				end
+			end)
+		end
+	end)
+
+	UserInputService.InputChanged:Connect(function(input)
+		if dragging and input == activeInput then
+			local delta = input.Position - dragStart
+			if delta.Magnitude > 8 then
+				moved = true
+			end
+			local nextPos = UDim2.fromOffset(startPos.X.Offset + delta.X, startPos.Y.Offset + delta.Y)
+			target.Position = clampPosition(nextPos, getSize())
+		end
+	end)
+end
+
+toggleBtn.MouseButton1Click:Connect(function()
+	setEnabled(not enabled)
+end)
+
+onceBtn.MouseButton1Click:Connect(function()
+	fireQTE("Manual")
+end)
+
+hideBtn.MouseButton1Click:Connect(function()
+	setUiVisible(false)
+end)
+
+slowerBtn.MouseButton1Click:Connect(function()
+	interval = math.clamp(math.floor((interval + 0.05) * 100 + 0.5) / 100, MIN_INTERVAL, MAX_INTERVAL)
+	refreshUI()
+end)
+
+fasterBtn.MouseButton1Click:Connect(function()
+	interval = math.clamp(math.floor((interval - 0.05) * 100 + 0.5) / 100, MIN_INTERVAL, MAX_INTERVAL)
+	refreshUI()
+end)
+
+minBtn.MouseButton1Click:Connect(function()
+	minimized = not minimized
+	body.Visible = not minimized
+	minBtn.Text = minimized and "+" or "-"
+	panel.Size = minimized and UDim2.fromOffset(PANEL_W, HEADER_H) or UDim2.fromOffset(PANEL_W, PANEL_H)
+	panel.Position = clampPosition(panel.Position, Vector2.new(PANEL_W, minimized and HEADER_H or PANEL_H))
+end)
+
+makeDraggable(dragBar, panel, function()
+	return panel.AbsoluteSize.X > 0 and panel.AbsoluteSize or Vector2.new(PANEL_W, minimized and HEADER_H or PANEL_H)
+end)
+
+makeDraggable(showPill, showPill, function()
+	return showPill.AbsoluteSize.X > 0 and showPill.AbsoluteSize or PILL_SIZE
+end, function()
+	setUiVisible(true)
+end)
+
+UserInputService.InputBegan:Connect(function(input, gp)
+	if env.__AutoQTEGen ~= gen then return end
+	if gp then return end
+	if input.KeyCode == Enum.KeyCode.J then
+		setEnabled(not enabled)
+	elseif input.KeyCode == Enum.KeyCode.H then
+		setUiVisible(not uiVisible)
+	end
+end)
+
+task.spawn(function()
+	while env.__AutoQTEGen == gen do
+		if enabled then
+			fireQTE("Auto")
+		end
+		task.wait(interval)
+	end
+end)
+
+refreshUI()
