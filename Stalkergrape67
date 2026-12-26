@@ -1,0 +1,263 @@
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local LocalPlayer = Players.LocalPlayer
+local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+
+local Event = ReplicatedStorage:WaitForChild("Modules")
+	:WaitForChild("Network")
+	:WaitForChild("Network")
+	:WaitForChild("RemoteEvent")
+
+local FIRST_POS = Vector3.new(457.17269897460938, 3276.699951171875, -1583.6986083984375)
+local SECOND_POS = Vector3.new(443.8843994140625, 3279.39990234375, -1543.8448486328125)
+local STEP_DELAY = 0.15
+local AUTO_INTERVAL = 1.5
+local REQUIRE_LINE_OF_SIGHT = true
+
+local function hasLineOfSight(origin: Vector3, targetPos: Vector3, targetCharacter: Model): boolean
+	local delta = targetPos - origin
+	local distance = delta.Magnitude
+	if distance <= 0.01 then
+		return true
+	end
+
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.IgnoreWater = true
+
+	local filter = {}
+	if LocalPlayer.Character then
+		table.insert(filter, LocalPlayer.Character)
+	end
+	table.insert(filter, targetCharacter)
+	params.FilterDescendantsInstances = filter
+
+	local result = workspace:Raycast(origin, delta, params)
+	return result == nil
+end
+
+local function getNearestVisiblePlayerTarget(origin: Vector3): (Vector3?, string, number?)
+	local closestPos: Vector3? = nil
+	local closestName = "None"
+	local closestDist: number? = nil
+
+	-- Use your root if present so wall checks match your actual sightline; swap to `origin` if preferred.
+	local myRoot = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
+	local rayOrigin = (myRoot and myRoot:IsA("BasePart")) and myRoot.Position or origin
+
+	for _, player in ipairs(Players:GetPlayers()) do
+		if player == LocalPlayer then
+			continue
+		end
+
+		local character = player.Character
+		local root = character and character:FindFirstChild("HumanoidRootPart")
+		local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+		if root and root:IsA("BasePart") and humanoid and humanoid.Health > 0 then
+			if REQUIRE_LINE_OF_SIGHT and not hasLineOfSight(rayOrigin, root.Position, character) then
+				continue
+			end
+
+			local dist = (root.Position - origin).Magnitude
+			if not closestDist or dist < closestDist then
+				closestDist = dist
+				closestPos = root.Position
+				closestName = player.Name
+			end
+		end
+	end
+
+	return closestPos, closestName, closestDist
+end
+
+local function resetCamera()
+	local cam = workspace.CurrentCamera
+	if not cam then
+		return
+	end
+	cam.CameraType = Enum.CameraType.Custom
+	local character = LocalPlayer.Character
+	local humanoid = character and character:FindFirstChildOfClass("Humanoid")
+	if humanoid then
+		cam.CameraSubject = humanoid
+	end
+end
+
+local function fireTelekinesisSequence()
+	local targetPos = getNearestVisiblePlayerTarget(FIRST_POS)
+	if not targetPos then
+		return
+	end
+
+	-- 1. Spawn / first call
+	Event:FireServer("UseActorAbility", { "Telekinesis", FIRST_POS })
+
+	if STEP_DELAY > 0 then
+		task.wait(STEP_DELAY)
+	end
+
+	-- 2. Second call aimed at nearest unobstructed player
+	local freshTarget = getNearestVisiblePlayerTarget(FIRST_POS) or targetPos
+	Event:FireServer("UseActorAbility", { "Telekinesis", freshTarget })
+end
+
+-- Build UI
+local existing = PlayerGui:FindFirstChild("TelekinesisLockUI")
+if existing then
+	existing:Destroy()
+end
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "TelekinesisLockUI"
+gui.ResetOnSpawn = false
+gui.Parent = PlayerGui
+
+-- Compact floating toggle (always visible to reopen menu)
+local toggleBtn = Instance.new("TextButton")
+toggleBtn.Name = "MenuToggle"
+toggleBtn.Size = UDim2.fromOffset(78, 30)
+toggleBtn.Position = UDim2.new(0, 20, 0.5, -112)
+toggleBtn.BackgroundColor3 = Color3.fromRGB(24, 26, 31)
+toggleBtn.Font = Enum.Font.GothamBold
+toggleBtn.TextSize = 11
+toggleBtn.TextColor3 = Color3.fromRGB(240, 244, 248)
+toggleBtn.Text = "Menu"
+toggleBtn.Active = true
+toggleBtn.Draggable = true
+toggleBtn.Parent = gui
+Instance.new("UICorner", toggleBtn).CornerRadius = UDim.new(0, 6)
+
+local toggleStroke = Instance.new("UIStroke")
+toggleStroke.Color = Color3.fromRGB(55, 65, 81)
+toggleStroke.Thickness = 1
+toggleStroke.Parent = toggleBtn
+
+local frame = Instance.new("Frame")
+frame.Name = "MainPanel"
+frame.Size = UDim2.fromOffset(248, 152)
+frame.Position = UDim2.new(0, 20, 0.5, -76)
+frame.BackgroundColor3 = Color3.fromRGB(24, 26, 31)
+frame.BorderSizePixel = 0
+frame.Active = true
+frame.Draggable = true
+frame.Visible = true
+frame.Parent = gui
+
+Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 8)
+
+local title = Instance.new("TextLabel")
+title.Size = UDim2.new(1, -68, 0, 24)
+title.Position = UDim2.fromOffset(8, 6)
+title.BackgroundTransparency = 1
+title.Font = Enum.Font.GothamBold
+title.TextSize = 13
+title.TextXAlignment = Enum.TextXAlignment.Left
+title.TextColor3 = Color3.fromRGB(240, 244, 248)
+title.Text = "Telekinesis Sequence"
+title.Parent = frame
+
+local hideBtn = Instance.new("TextButton")
+hideBtn.Size = UDim2.fromOffset(48, 22)
+hideBtn.Position = UDim2.new(1, -56, 0, 7)
+hideBtn.BackgroundColor3 = Color3.fromRGB(39, 44, 54)
+hideBtn.Font = Enum.Font.GothamSemibold
+hideBtn.TextSize = 10
+hideBtn.TextColor3 = Color3.fromRGB(203, 213, 225)
+hideBtn.Text = "Hide"
+hideBtn.Parent = frame
+Instance.new("UICorner", hideBtn).CornerRadius = UDim.new(0, 5)
+
+local status = Instance.new("TextLabel")
+status.Size = UDim2.new(1, -16, 0, 38)
+status.Position = UDim2.fromOffset(8, 30)
+status.BackgroundTransparency = 1
+status.Font = Enum.Font.Code
+status.TextSize = 11
+status.TextWrapped = true
+status.TextXAlignment = Enum.TextXAlignment.Left
+status.TextYAlignment = Enum.TextYAlignment.Top
+status.TextColor3 = Color3.fromRGB(175, 184, 198)
+status.Text = "Target: --"
+status.Parent = frame
+
+local fireBtn = Instance.new("TextButton")
+fireBtn.Size = UDim2.new(0.5, -12, 0, 32)
+fireBtn.Position = UDim2.fromOffset(8, 74)
+fireBtn.BackgroundColor3 = Color3.fromRGB(59, 130, 246)
+fireBtn.Font = Enum.Font.GothamSemibold
+fireBtn.TextSize = 12
+fireBtn.TextColor3 = Color3.new(1, 1, 1)
+fireBtn.Text = "Fire Both"
+fireBtn.Parent = frame
+Instance.new("UICorner", fireBtn).CornerRadius = UDim.new(0, 6)
+
+local autoBtn = Instance.new("TextButton")
+autoBtn.Size = UDim2.new(0.5, -12, 0, 32)
+autoBtn.Position = UDim2.new(0.5, 4, 0, 74)
+autoBtn.BackgroundColor3 = Color3.fromRGB(55, 65, 81)
+autoBtn.Font = Enum.Font.GothamSemibold
+autoBtn.TextSize = 12
+autoBtn.TextColor3 = Color3.new(1, 1, 1)
+autoBtn.Text = "Auto: OFF"
+autoBtn.Parent = frame
+Instance.new("UICorner", autoBtn).CornerRadius = UDim.new(0, 6)
+
+local camBtn = Instance.new("TextButton")
+camBtn.Size = UDim2.new(1, -16, 0, 28)
+camBtn.Position = UDim2.fromOffset(8, 114)
+camBtn.BackgroundColor3 = Color3.fromRGB(39, 44, 54)
+camBtn.Font = Enum.Font.GothamSemibold
+camBtn.TextSize = 11
+camBtn.TextColor3 = Color3.fromRGB(226, 232, 240)
+camBtn.Text = "Fix Camera"
+camBtn.Parent = frame
+Instance.new("UICorner", camBtn).CornerRadius = UDim.new(0, 6)
+
+local autoEnabled = false
+
+local function setPanelVisible(visible: boolean)
+	frame.Visible = visible
+	toggleBtn.Text = visible and "Open" or "Menu"
+end
+
+toggleBtn.MouseButton1Click:Connect(function()
+	setPanelVisible(not frame.Visible)
+end)
+
+hideBtn.MouseButton1Click:Connect(function()
+	setPanelVisible(false)
+end)
+
+fireBtn.MouseButton1Click:Connect(fireTelekinesisSequence)
+
+autoBtn.MouseButton1Click:Connect(function()
+	autoEnabled = not autoEnabled
+	autoBtn.Text = autoEnabled and "Auto: ON" or "Auto: OFF"
+	autoBtn.BackgroundColor3 = autoEnabled and Color3.fromRGB(22, 163, 74) or Color3.fromRGB(55, 65, 81)
+end)
+
+camBtn.MouseButton1Click:Connect(resetCamera)
+
+setPanelVisible(true)
+
+task.spawn(function()
+	local elapsed = 0
+	while gui.Parent do
+		local dt = task.wait(0.2)
+		local _, name, dist = getNearestVisiblePlayerTarget(FIRST_POS)
+		status.Text = dist
+			and string.format("Visible: %s (%.0f studs)", name, dist)
+			or "Visible: none (blocked/none)"
+
+		if autoEnabled then
+			elapsed += dt
+			if elapsed >= AUTO_INTERVAL then
+				elapsed = 0
+				fireTelekinesisSequence()
+			end
+		else
+			elapsed = 0
+		end
+	end
+end)
