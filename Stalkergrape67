@@ -10,41 +10,38 @@ local Event = ReplicatedStorage:WaitForChild("Modules")
 	:WaitForChild("RemoteEvent")
 
 local FIRST_POS = Vector3.new(457.17269897460938, 3276.699951171875, -1583.6986083984375)
-local SECOND_POS = Vector3.new(443.8843994140625, 3279.39990234375, -1543.8448486328125)
 local STEP_DELAY = 0.15
 local AUTO_INTERVAL = 1.5
-local REQUIRE_LINE_OF_SIGHT = true
 
-local function hasLineOfSight(origin: Vector3, targetPos: Vector3, targetCharacter: Model): boolean
-	local delta = targetPos - origin
-	local distance = delta.Magnitude
-	if distance <= 0.01 then
-		return true
+-- Prediction settings (tune to match ability travel/activation time + ping)
+local PREDICTION_ENABLED = true
+local PREDICTION_TIME = 0.18
+local MAX_PREDICTION_OFFSET = 35 -- studs clamp to avoid wild teleports/lag spikes
+
+local function predictPosition(root: BasePart, leadTime: number): Vector3
+	local currentPos = root.Position
+	if not PREDICTION_ENABLED or leadTime <= 0 then
+		return currentPos
 	end
 
-	local params = RaycastParams.new()
-	params.FilterType = Enum.RaycastFilterType.Exclude
-	params.IgnoreWater = true
-
-	local filter = {}
-	if LocalPlayer.Character then
-		table.insert(filter, LocalPlayer.Character)
+	local vel = root.AssemblyLinearVelocity
+	local horizontalVel = Vector3.new(vel.X, 0, vel.Z)
+	if horizontalVel.Magnitude < 0.5 and math.abs(vel.Y) < 2 then
+		return currentPos
 	end
-	table.insert(filter, targetCharacter)
-	params.FilterDescendantsInstances = filter
 
-	local result = workspace:Raycast(origin, delta, params)
-	return result == nil
+	local offset = Vector3.new(vel.X, vel.Y * 0.35, vel.Z) * leadTime
+	if offset.Magnitude > MAX_PREDICTION_OFFSET then
+		offset = offset.Unit * MAX_PREDICTION_OFFSET
+	end
+
+	return currentPos + offset
 end
 
-local function getNearestVisiblePlayerTarget(origin: Vector3): (Vector3?, string, number?)
-	local closestPos: Vector3? = nil
+local function getNearestPlayerTarget(origin: Vector3, leadTime: number): (Vector3?, BasePart?, string, number?)
+	local closestRoot: BasePart? = nil
 	local closestName = "None"
 	local closestDist: number? = nil
-
-	-- Use your root if present so wall checks match your actual sightline; swap to `origin` if preferred.
-	local myRoot = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart")
-	local rayOrigin = (myRoot and myRoot:IsA("BasePart")) and myRoot.Position or origin
 
 	for _, player in ipairs(Players:GetPlayers()) do
 		if player == LocalPlayer then
@@ -55,20 +52,20 @@ local function getNearestVisiblePlayerTarget(origin: Vector3): (Vector3?, string
 		local root = character and character:FindFirstChild("HumanoidRootPart")
 		local humanoid = character and character:FindFirstChildOfClass("Humanoid")
 		if root and root:IsA("BasePart") and humanoid and humanoid.Health > 0 then
-			if REQUIRE_LINE_OF_SIGHT and not hasLineOfSight(rayOrigin, root.Position, character) then
-				continue
-			end
-
 			local dist = (root.Position - origin).Magnitude
 			if not closestDist or dist < closestDist then
 				closestDist = dist
-				closestPos = root.Position
+				closestRoot = root
 				closestName = player.Name
 			end
 		end
 	end
 
-	return closestPos, closestName, closestDist
+	if not closestRoot then
+		return nil, nil, "None", nil
+	end
+
+	return predictPosition(closestRoot, leadTime), closestRoot, closestName, closestDist
 end
 
 local function resetCamera()
@@ -84,11 +81,19 @@ local function resetCamera()
 	end
 end
 
+local isFiringSequence = false
+
 local function fireTelekinesisSequence()
-	local targetPos = getNearestVisiblePlayerTarget(FIRST_POS)
-	if not targetPos then
+	if isFiringSequence then
 		return
 	end
+
+	local initialTarget = getNearestPlayerTarget(FIRST_POS, 0)
+	if not initialTarget then
+		return
+	end
+
+	isFiringSequence = true
 
 	-- 1. Spawn / first call
 	Event:FireServer("UseActorAbility", { "Telekinesis", FIRST_POS })
@@ -97,9 +102,13 @@ local function fireTelekinesisSequence()
 		task.wait(STEP_DELAY)
 	end
 
-	-- 2. Second call aimed at nearest unobstructed player
-	local freshTarget = getNearestVisiblePlayerTarget(FIRST_POS) or targetPos
-	Event:FireServer("UseActorAbility", { "Telekinesis", freshTarget })
+	-- 2. Re-pick nearest target after STEP_DELAY and lead with PREDICTION_TIME
+	local freshTarget, _, _, _ = getNearestPlayerTarget(FIRST_POS, PREDICTION_TIME)
+	local finalPos = freshTarget or initialTarget
+
+	Event:FireServer("UseActorAbility", { "Telekinesis", finalPos })
+
+	isFiringSequence = false
 end
 
 -- Build UI
@@ -245,14 +254,14 @@ task.spawn(function()
 	local elapsed = 0
 	while gui.Parent do
 		local dt = task.wait(0.2)
-		local _, name, dist = getNearestVisiblePlayerTarget(FIRST_POS)
+		local _, _, name, dist = getNearestPlayerTarget(FIRST_POS, 0)
 		status.Text = dist
-			and string.format("Visible: %s (%.0f studs)", name, dist)
-			or "Visible: none (blocked/none)"
+			and string.format("Target: %s (%.0f studs)", name, dist)
+			or "Target: none"
 
 		if autoEnabled then
 			elapsed += dt
-			if elapsed >= AUTO_INTERVAL then
+			if elapsed >= AUTO_INTERVAL and not isFiringSequence then
 				elapsed = 0
 				fireTelekinesisSequence()
 			end
