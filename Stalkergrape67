@@ -1,5 +1,6 @@
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local UserInputService = game:GetService("UserInputService")
 
 local LocalPlayer = Players.LocalPlayer
 local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
@@ -10,13 +11,44 @@ local Event = ReplicatedStorage:WaitForChild("Modules")
 	:WaitForChild("RemoteEvent")
 
 local FIRST_POS = Vector3.new(457.17269897460938, 3276.699951171875, -1583.6986083984375)
-local STEP_DELAY = 0.15
 local AUTO_INTERVAL = 1.5
+local DOUBLE_CLICK_WINDOW = 0.35
 
--- Prediction settings (tune to match ability travel/activation time + ping)
+-- Prediction settings (tune to match ability travel/activation time + live ping)
 local PREDICTION_ENABLED = true
-local PREDICTION_TIME = 0.18
-local MAX_PREDICTION_OFFSET = 35 -- studs clamp to avoid wild teleports/lag spikes
+local BASE_PREDICTION_TIME = 0.12
+local PING_WEIGHT = 1.0
+local MIN_PREDICTION_TIME = 0.05
+local MAX_PREDICTION_TIME = 0.55
+local MAX_PREDICTION_OFFSET = 35
+
+local function getNetworkPingSeconds(): number
+	local ok, ping = pcall(function()
+		return LocalPlayer:GetNetworkPing()
+	end)
+	if ok and type(ping) == "number" and ping >= 0 and ping < 10 then
+		return ping
+	end
+	return 0.08
+end
+
+local function getDynamicPredictionTime(): number
+	local pingSec = getNetworkPingSeconds()
+	local total = BASE_PREDICTION_TIME + (pingSec * PING_WEIGHT)
+	return math.clamp(total, MIN_PREDICTION_TIME, MAX_PREDICTION_TIME)
+end
+
+local function isAliveRoot(character: Model?): BasePart?
+	if not character then
+		return nil
+	end
+	local humanoid = character:FindFirstChildOfClass("Humanoid")
+	local root = character:FindFirstChild("HumanoidRootPart")
+	if humanoid and humanoid.Health > 0 and root and root:IsA("BasePart") then
+		return root
+	end
+	return nil
+end
 
 local function predictPosition(root: BasePart, leadTime: number): Vector3
 	local currentPos = root.Position
@@ -38,9 +70,9 @@ local function predictPosition(root: BasePart, leadTime: number): Vector3
 	return currentPos + offset
 end
 
-local function getNearestPlayerTarget(origin: Vector3, leadTime: number): (Vector3?, BasePart?, string, number?)
+local function getNearestPlayer(origin: Vector3): (Player?, BasePart?, number?)
+	local closestPlayer: Player? = nil
 	local closestRoot: BasePart? = nil
-	local closestName = "None"
 	local closestDist: number? = nil
 
 	for _, player in ipairs(Players:GetPlayers()) do
@@ -48,24 +80,18 @@ local function getNearestPlayerTarget(origin: Vector3, leadTime: number): (Vecto
 			continue
 		end
 
-		local character = player.Character
-		local root = character and character:FindFirstChild("HumanoidRootPart")
-		local humanoid = character and character:FindFirstChildOfClass("Humanoid")
-		if root and root:IsA("BasePart") and humanoid and humanoid.Health > 0 then
+		local root = isAliveRoot(player.Character)
+		if root then
 			local dist = (root.Position - origin).Magnitude
 			if not closestDist or dist < closestDist then
 				closestDist = dist
 				closestRoot = root
-				closestName = player.Name
+				closestPlayer = player
 			end
 		end
 	end
 
-	if not closestRoot then
-		return nil, nil, "None", nil
-	end
-
-	return predictPosition(closestRoot, leadTime), closestRoot, closestName, closestDist
+	return closestPlayer, closestRoot, closestDist
 end
 
 local function resetCamera()
@@ -81,6 +107,83 @@ local function resetCamera()
 	end
 end
 
+local function makeDraggable(handle: GuiObject, target: GuiObject)
+	local dragging = false
+	local dragStart: Vector2? = nil
+	local startPos: UDim2? = nil
+
+	handle.InputBegan:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			dragStart = input.Position
+			startPos = target.Position
+		end
+	end)
+
+	handle.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = false
+		end
+	end)
+
+	UserInputService.InputChanged:Connect(function(input)
+		if not dragging or not dragStart or not startPos then
+			return
+		end
+		if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+			local delta = input.Position - dragStart
+			target.Position = UDim2.new(
+				startPos.X.Scale,
+				startPos.X.Offset + delta.X,
+				startPos.Y.Scale,
+				startPos.Y.Offset + delta.Y
+			)
+		end
+	end)
+end
+
+local function makeDoubleClickButton(
+	button: TextButton,
+	windowSec: number,
+	onActivate: () -> (),
+	onArm: ((boolean) -> ())?
+)
+	local lastClick = 0
+	local armed = false
+	local token = 0
+
+	button.MouseButton1Click:Connect(function()
+		local now = os.clock()
+		if armed and (now - lastClick) <= windowSec then
+			armed = false
+			lastClick = 0
+			token += 1
+			if onArm then
+				onArm(false)
+			end
+			onActivate()
+			return
+		end
+
+		armed = true
+		lastClick = now
+		token += 1
+		local currentToken = token
+		if onArm then
+			onArm(true)
+		end
+
+		task.delay(windowSec, function()
+			if token == currentToken and armed then
+				armed = false
+				if onArm then
+					onArm(false)
+				end
+			end
+		end)
+	end)
+end
+
 local isFiringSequence = false
 
 local function fireTelekinesisSequence()
@@ -88,24 +191,18 @@ local function fireTelekinesisSequence()
 		return
 	end
 
-	local initialTarget = getNearestPlayerTarget(FIRST_POS, 0)
-	if not initialTarget then
+	local _, targetRoot = getNearestPlayer(FIRST_POS)
+	if not targetRoot then
 		return
 	end
 
 	isFiringSequence = true
 
-	-- 1. Spawn / first call
+	-- Instant back-to-back sequence (no STEP_DELAY or retry gating)
 	Event:FireServer("UseActorAbility", { "Telekinesis", FIRST_POS })
 
-	if STEP_DELAY > 0 then
-		task.wait(STEP_DELAY)
-	end
-
-	-- 2. Re-pick nearest target after STEP_DELAY and lead with PREDICTION_TIME
-	local freshTarget, _, _, _ = getNearestPlayerTarget(FIRST_POS, PREDICTION_TIME)
-	local finalPos = freshTarget or initialTarget
-
+	local leadTime = getDynamicPredictionTime()
+	local finalPos = predictPosition(targetRoot, leadTime)
 	Event:FireServer("UseActorAbility", { "Telekinesis", finalPos })
 
 	isFiringSequence = false
@@ -122,18 +219,15 @@ gui.Name = "TelekinesisLockUI"
 gui.ResetOnSpawn = false
 gui.Parent = PlayerGui
 
--- Compact floating toggle (always visible to reopen menu)
 local toggleBtn = Instance.new("TextButton")
 toggleBtn.Name = "MenuToggle"
-toggleBtn.Size = UDim2.fromOffset(78, 30)
-toggleBtn.Position = UDim2.new(0, 20, 0.5, -112)
+toggleBtn.Size = UDim2.fromOffset(78, 28)
+toggleBtn.Position = UDim2.new(0, 20, 0.5, -114)
 toggleBtn.BackgroundColor3 = Color3.fromRGB(24, 26, 31)
 toggleBtn.Font = Enum.Font.GothamBold
 toggleBtn.TextSize = 11
 toggleBtn.TextColor3 = Color3.fromRGB(240, 244, 248)
-toggleBtn.Text = "Menu"
-toggleBtn.Active = true
-toggleBtn.Draggable = true
+toggleBtn.Text = "Hide"
 toggleBtn.Parent = gui
 Instance.new("UICorner", toggleBtn).CornerRadius = UDim.new(0, 6)
 
@@ -148,11 +242,8 @@ frame.Size = UDim2.fromOffset(248, 152)
 frame.Position = UDim2.new(0, 20, 0.5, -76)
 frame.BackgroundColor3 = Color3.fromRGB(24, 26, 31)
 frame.BorderSizePixel = 0
-frame.Active = true
-frame.Draggable = true
 frame.Visible = true
 frame.Parent = gui
-
 Instance.new("UICorner", frame).CornerRadius = UDim.new(0, 8)
 
 local title = Instance.new("TextLabel")
@@ -197,7 +288,7 @@ fireBtn.BackgroundColor3 = Color3.fromRGB(59, 130, 246)
 fireBtn.Font = Enum.Font.GothamSemibold
 fireBtn.TextSize = 12
 fireBtn.TextColor3 = Color3.new(1, 1, 1)
-fireBtn.Text = "Fire Both"
+fireBtn.Text = "Fire (2x)"
 fireBtn.Parent = frame
 Instance.new("UICorner", fireBtn).CornerRadius = UDim.new(0, 6)
 
@@ -223,11 +314,19 @@ camBtn.Text = "Fix Camera"
 camBtn.Parent = frame
 Instance.new("UICorner", camBtn).CornerRadius = UDim.new(0, 6)
 
+makeDraggable(toggleBtn, toggleBtn)
+makeDraggable(title, frame)
+
 local autoEnabled = false
+
+local function refreshAutoButton()
+	autoBtn.Text = autoEnabled and "Auto: ON" or "Auto: OFF"
+	autoBtn.BackgroundColor3 = autoEnabled and Color3.fromRGB(22, 163, 74) or Color3.fromRGB(55, 65, 81)
+end
 
 local function setPanelVisible(visible: boolean)
 	frame.Visible = visible
-	toggleBtn.Text = visible and "Open" or "Menu"
+	toggleBtn.Text = visible and "Hide" or "Menu"
 end
 
 toggleBtn.MouseButton1Click:Connect(function()
@@ -238,12 +337,14 @@ hideBtn.MouseButton1Click:Connect(function()
 	setPanelVisible(false)
 end)
 
-fireBtn.MouseButton1Click:Connect(fireTelekinesisSequence)
+makeDoubleClickButton(fireBtn, DOUBLE_CLICK_WINDOW, fireTelekinesisSequence, function(armed)
+	fireBtn.Text = armed and "Click Again!" or "Fire (2x)"
+	fireBtn.BackgroundColor3 = armed and Color3.fromRGB(37, 99, 235) or Color3.fromRGB(59, 130, 246)
+end)
 
 autoBtn.MouseButton1Click:Connect(function()
 	autoEnabled = not autoEnabled
-	autoBtn.Text = autoEnabled and "Auto: ON" or "Auto: OFF"
-	autoBtn.BackgroundColor3 = autoEnabled and Color3.fromRGB(22, 163, 74) or Color3.fromRGB(55, 65, 81)
+	refreshAutoButton()
 end)
 
 camBtn.MouseButton1Click:Connect(resetCamera)
@@ -254,16 +355,31 @@ task.spawn(function()
 	local elapsed = 0
 	while gui.Parent do
 		local dt = task.wait(0.2)
-		local _, _, name, dist = getNearestPlayerTarget(FIRST_POS, 0)
-		status.Text = dist
-			and string.format("Target: %s (%.0f studs)", name, dist)
-			or "Target: none"
+		local player, _, dist = getNearestPlayer(FIRST_POS)
+		local pingMs = getNetworkPingSeconds() * 1000
+		local leadMs = getDynamicPredictionTime() * 1000
+
+		if player and dist then
+			status.Text = string.format(
+				"Target: %s (%.0f st)\nPing: %.0fms | Lead: %.0fms",
+				player.Name,
+				dist,
+				pingMs,
+				leadMs
+			)
+		else
+			status.Text = string.format(
+				"Target: none\nPing: %.0fms | Lead: %.0fms",
+				pingMs,
+				leadMs
+			)
+		end
 
 		if autoEnabled then
 			elapsed += dt
 			if elapsed >= AUTO_INTERVAL and not isFiringSequence then
 				elapsed = 0
-				fireTelekinesisSequence()
+				task.spawn(fireTelekinesisSequence)
 			end
 		else
 			elapsed = 0
